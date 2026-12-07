@@ -830,7 +830,73 @@ function createCore(wasm) {
     return { wall, openFrac, cells, coreCount, tieCount, skinT, s, cell: cellFit, arches: archTies.length > 0, archR, web, skinOpen };
   }
 
+  // Shared ending for the strap and kicker builders.
+  function extraResult(r0, placed, warnings, hand, more) {
+    const status = placed.status(), bb = placed.boundingBox(), size = [0, 1, 2].map(k => bb.max[k] - bb.min[k]);
+    if (status !== 'NoError') warnings.push('Geometry error: ' + status);
+    const stats = { ...r0.stats, volume: placed.volume(), surfaceArea: placed.surfaceArea(), numTri: placed.numTri(), status, size, W: size[0], L: size[1], H: size[2], overhangArea: 0, bridgeArea: 0, holeTopArea: 0, fragmentsRemoved: 0, fragmentVolume: 0, openTop: null, studs: 0, hand, ...more };
+    return { manifold: placed, stats, warnings, p: r0.p };
+  }
+
+  // Chainmail strap sample, printed in place. Every link is a square ring: two low bars along the strap, two high bars
+  // across it, four corner posts. Each corner of a link stands inside the opening of a diagonal neighbour.
+  function buildMail(params) {
+    const r0 = buildBlock({ ...params, extra: null }); kill(r0.manifold);
+    const a = 12, w = 1.6, hb = 1.4, H = 4.2, c = 7.2, gu = 1.2, e = a / 2 - w / 2, nI = params.mailNx || 14, nJ = params.mailNy || 6, lk = [], all = [];
+    const pts = [[-a / 2, 0], [-a / 2 + w, 0], [-a / 2 + w, H - hb - gu], [-a / 2 + w + gu, H - hb], [a / 2 - w - gu, H - hb], [a / 2 - w, H - hb - gu], [a / 2 - w, 0], [a / 2, 0], [a / 2, H], [-a / 2, H]];
+    for (const sg of [-1, 1]) { lk.push(cubeAt(a, w, 0, hb, 0, sg * e));
+      const cs = CrossSection.ofPolygons([pts], 'Positive'), ex = cs.extrude(w, 0, 0, [1, 1], false), r1 = ex.rotate([90, 0, 0]), r2 = r1.rotate([0, 0, 90]); lk.push(r2.translate([sg * e - w / 2, 0, 0])); kill(cs, ex, r1, r2); }
+    const link = Manifold.union(lk); kill(...lk);
+    let nL = 0; for (let i = 0; i < nI; i++) for (let j = 0; j < nJ; j++) if ((i + j) % 2 === 0) { all.push(link.translate([(i - (nI - 1) / 2) * c, (j - (nJ - 1) / 2) * c, 0])); nL++; }
+    const placed = Manifold.union(all); kill(link, ...all);
+    const pieces = placed.decompose().length, lines = Math.floor(nJ / 2), cap = lines * w * hb * 52;
+    const warnings = [`Chainmail strap sample, printed in place: ${nL} links, ${pieces} separate pieces in the model (they must be equal). Links ${a} mm square, bars ${w} mm wide, ${H} mm tall, ${(c * 2 - a).toFixed(1)} mm between neighbours. Upper limit, not a test: about ${Math.round(cap)} N pull along the strap (${lines} lines of bars in tension; bending at the corners is not counted, so the real figure is lower). Not printed.`];
+    return extraResult(r0, placed, warnings, { name: 'Link bars in tension (upper limit)', detail: `${lines} lines of ${w} × ${hb} mm bars at 52 N per mm²; bending at the corners not counted`, cap }, { mail: { links: nL, pieces } });
+  }
+
+  // Fold-up kicker, printed folded. Two hollow slats stand on their ends on the bed, riding faces together, joined by one
+  // upright hinge. Opened, the slats lie in line on the ground and butt against each other; the hinge carries no load.
+  function buildKick(params) {
+    const r0 = buildBlock({ ...params, extra: null }); kill(r0.manifold);
+    const sL = 240, toe = 3, Ht = 232, W = params.kickW || 250, L = 2 * sL, sl = (Ht - toe) / L, thr = Math.atan(sl), th = thr * 180 / Math.PI, hAt = (x) => toe + sl * x;
+    const ts = 0.42, sg = 4, tt = 0.56, top = 2.0, topv = top / Math.cos(thr), bot = 0.84, wl = 0.84, rs = 40, tie = 40, gap = 0.2, cb = 8;
+    const rect = (x1, y1, x2, y2, t) => { const dx = x2 - x1, dy = y2 - y1, l = Math.hypot(dx, dy), nx = -dy / l * t / 2, ny = dx / l * t / 2; return [[x1 - nx, y1 - ny], [x2 - nx, y2 - ny], [x2 + nx, y2 + ny], [x1 + nx, y1 + ny]]; };
+    const slat = (k) => {
+      const x0 = k * sL + (k ? gap / 2 : 0), x1 = (k + 1) * sL - (k ? 0 : gap / 2), polys = [];
+      const O = CrossSection.ofPolygons([[[x0, 0], [x1, 0], [x1, hAt(x1)], [x0, hAt(x0)]]], 'Positive');
+      const I = CrossSection.ofPolygons([[[x0 + wl, bot], [x1 - wl, bot], [x1 - wl, hAt(x1 - wl) - topv], [x0 + wl, hAt(x0 + wl) - topv]]], 'Positive');
+      for (let x = k * sL + rs / 2; x < (k + 1) * sL; x += rs) { const h = hAt(x) + 2;
+        polys.push(rect(x - sg / 2, 0, x - sg / 2, h, ts), rect(x + sg / 2, 0, x + sg / 2, h, ts));
+        for (let y = 0, q = 0; y < h; y += sg, q++) polys.push(q % 2 ? rect(x + sg / 2, y, x - sg / 2, y + sg, ts) : rect(x - sg / 2, y, x + sg / 2, y + sg, ts)); }
+      for (let y = tie; y < hAt(x1); y += tie) polys.push(rect(x0, y, x1, y, tt));
+      const xb = k ? x0 : x1 - cb; polys.push([[xb, hAt(xb) - cb], [xb + cb, hAt(xb + cb) - cb], [xb + cb, hAt(xb + cb)], [xb, hAt(xb)]]);
+      const M = CrossSection.ofPolygons(polys, 'Positive'), shell = O.subtract(I), mem = M.intersect(O), sec = shell.add(mem), body = sec.extrude(W, 0, 0, [1, 1], false);
+      kill(O, I, M, shell, mem, sec); return body;
+    };
+    // hinge: knuckles stacked along the width, cone in cone, so nothing prints over air
+    const d = 0.5, r = 3, nk = 10, cz = 0.6, px = sL - d * Math.sin(thr), py = hAt(sL) + d * Math.cos(thr), zk = (k) => k * W / nk, bodies = [];
+    for (const own of [0, 1]) {
+      let b = slat(own); const cut = [], add = [];
+      for (let k = 0; k < nk; k++) {
+        if (k % 2 !== own) { cut.push(cylAt(r + 0.5, zk(k), zk(k + 1) + cz, px, py)); continue; }
+        let kn = cylAt(r, zk(k) + (k ? cz : 0), zk(k + 1), px, py);
+        if (k) { const cn = Manifold.cylinder(r, r, 0.02, 0, false), ct = cn.translate([px, py, zk(k) + cz]), m = kn.subtract(ct); kill(cn, kn); kn = m; cut.push(ct); }
+        add.push(kn); if (k < nk - 1) { const cn = Manifold.cylinder(r, r, 0.02, 0, false); add.push(cn.translate([px, py, zk(k + 1)])); kill(cn); }
+      }
+      const cu = Manifold.union(cut), m1 = b.subtract(cu), ad = Manifold.union(add), m2 = m1.add(ad); kill(b, cu, m1, ad, ...cut, ...add); bodies.push(m2);
+    }
+    const open = params.extraView === 'open';
+    if (!open) { const t1 = bodies[1].translate([-px, -py, 0]), t2 = t1.rotate([0, 0, 180]), t3 = t2.translate([px, py, 0]); kill(bodies[1], t1, t2); bodies[1] = t3; }
+    const both = bodies[0].add(bodies[1]); kill(...bodies);
+    const turned = open ? both.rotate([90, 0, 0]) : both, b0 = turned.boundingBox(), placed = turned.translate([-(b0.min[0] + b0.max[0]) / 2, -(b0.min[1] + b0.max[1]) / 2, -b0.min[2]]); if (open) kill(both); kill(turned);
+    const pieces = placed.decompose().length, E = 1850, fy = 52, Ir = 2 * ts * (sg / 2) ** 2, perMm = Math.min(2 * ts * fy, Math.PI ** 2 * E * Ir / tie ** 2), cap = perMm * 61 * (100 / rs);
+    const warnings = [`Fold-up kicker, mock-up: opens to ${L} mm long, ${Ht} mm tall, ${W} mm wide, slope ${th.toFixed(1)}°. Two slats and one hinge, ${pieces} separate pieces in the model. ` + (open ? 'Shown open, as used. It prints folded.' : 'Shown folded, as it prints: slats on end, riding faces together.') + ` The hinge stands ${(d + r).toFixed(1)} mm above the riding face. Hand estimate, not a test: about ${Math.round(cap / 9.81)} kg under a 61 × 100 mm tire patch (${Math.round(cap)} N; double-skin ribs every ${rs} mm, assumed held by the ties every ${tie} mm; top sheet between ribs not rated). Not printed.`];
+    return extraResult(r0, placed, warnings, { name: 'Rib buckling', detail: `double-skin ribs ${perMm.toFixed(1)} N per mm of width, ${(100 / rs).toFixed(1)} ribs under a 61 × 100 mm patch; ties assumed to hold the ribs; top sheet not rated`, cap }, { kick: { L, Ht, W, slope: th, pieces } });
+  }
+
   function buildBlock(params) {
+    if (params.extra === 'mail') return buildMail(params);
+    if (params.extra === 'kick') return buildKick(params);
     if (params.ramp) return buildRamp(params);
     if (params.wave) return buildWave(params);
     if (params.pack) return buildPack(params);
@@ -2979,9 +3045,9 @@ function createCore(wasm) {
     if (stats.arch) return strengthArch(p, stats, mass);
     const mat = MATERIALS[p.material] || MATERIALS.anycubic_petg_cons;
     const g = p.g, kf = 1 / Math.max(0.1, p.safety);
-    if (stats.pack || stats.fold || stats.ramp) {   // flat-printed and wedge looks: the builder's own hand estimate, load spread evenly
+    if (stats.hand || stats.pack || stats.fold || stats.ramp) {   // flat-printed and wedge looks: the builder's own hand estimate, load spread evenly
       const pw = Math.min(p.patchW, stats.W), pl = Math.min(p.patchL, stats.L), pa = pw * pl, R = stats.ramp;
-      const c = stats.pack ? { name: 'Grid posts and hexagon walls', detail: `${stats.pack.nPost} grid posts as pinned columns ${Math.round(stats.pack.gridN)} N; hexagon walls ${Math.round(stats.pack.wallN)} N; even load on the whole plate`, cap: stats.pack.holdN }
+      const c = stats.hand ? stats.hand : stats.pack ? { name: 'Grid posts and hexagon walls', detail: `${stats.pack.nPost} grid posts as pinned columns ${Math.round(stats.pack.gridN)} N; hexagon walls ${Math.round(stats.pack.wallN)} N; even load on the whole plate`, cap: stats.pack.holdN }
         : stats.fold ? { name: 'Ribs of the inner strips', detail: `${stats.fold.ribs} ribs as pinned columns at ${Math.round(stats.fold.perRib)} N each; even load on the whole plate; walls not counted`, cap: stats.fold.holdN }
         : R.step ? { name: 'Rib buckling', detail: `ribs under each stud ${Math.round(R.perStud)} N, ${R.perArea.toFixed(2)} N per mm² of top; 61 × 100 mm load patch; walls and top sheet not counted`, cap: R.holdN }
         : R.holdN ? { name: 'Wall buckling', detail: `wavy walls ${Math.round(R.waveN)} N, zigzag ${Math.round(R.zigN)} N, spokes ${Math.round(R.spokeN)} N; even load on the whole wedge`, cap: R.holdN }
@@ -4375,7 +4441,7 @@ try { const saved = JSON.parse(localStorage.getItem('jumpblocks.v11') || 'null')
 const persist = () => { try { localStorage.setItem('jumpblocks.v11', JSON.stringify(S)); } catch (e) {} };
 
 const LEGO = { pitch: 8, plate: 3.2, wall: 1.2, deck: 1.0, tubeWall: (6.51 - 4.8) / 2 };
-const GEOM_KEYS = ['ramp','rampRise','rampView','rampSkin','rampTop','rampCell','rampSub','rampT','rampLip','rampBack','rampStyle','rampSpokes','wave','waveAmp','waveLen','waveT','pack','fold','openTop','gen','archLean','archCell','archStrut','archCurve','archGrid','archShells','archRows','archCore','archPlates','growStyle','growCell','growStrut','growTruss','type','studs','scale','nx','ny','heightPlates','risePlates','orientation','noSupports','bridgeMax','clearance','studClear','clutch','studD','studH','studHollow','studHoleFrac','wall','deck','tubes','tubeWall','core','ribT','ribDir','deckCell','cell','latticeT','windowStyle','windowW','windowH','wallCell','strut','windowShort','wallBuild','sandStyle','sandCore','sandCoreHoles','sandCoreHoleD','sandCell','sandStrut','sandArch','deckBuild','drainHoles','drainD','tubePattern','tubeCell','tubeStrut','deckPattern','studPattern','lattice2','lattice2Style','cell2','strut2','lattice3','cell3','strut3','lattice3Style','layerH','infill'];
+const GEOM_KEYS = ['extra','extraView','ramp','rampRise','rampView','rampSkin','rampTop','rampCell','rampSub','rampT','rampLip','rampBack','rampStyle','rampSpokes','wave','waveAmp','waveLen','waveT','pack','fold','openTop','gen','archLean','archCell','archStrut','archCurve','archGrid','archShells','archRows','archCore','archPlates','growStyle','growCell','growStrut','growTruss','type','studs','scale','nx','ny','heightPlates','risePlates','orientation','noSupports','bridgeMax','clearance','studClear','clutch','studD','studH','studHollow','studHoleFrac','wall','deck','tubes','tubeWall','core','ribT','ribDir','deckCell','cell','latticeT','windowStyle','windowW','windowH','wallCell','strut','windowShort','wallBuild','sandStyle','sandCore','sandCoreHoles','sandCoreHoleD','sandCell','sandStrut','sandArch','deckBuild','drainHoles','drainD','tubePattern','tubeCell','tubeStrut','deckPattern','studPattern','lattice2','lattice2Style','cell2','strut2','lattice3','cell3','strut3','lattice3Style','layerH','infill'];
 let pinned = null;   // exact parameter set from the optimizer, used verbatim until the user edits geometry
 function coreParams(s) {
   const base = coreParamsRaw(s);
@@ -4385,7 +4451,7 @@ function coreParams(s) {
 }
 function coreParamsRaw(s) {
   return {
-    ramp: !!s.ramp, rampRise: s.rampRise, rampView: s.rampView, rampSkin: s.rampSkin, rampTop: s.rampTop, rampCell: s.rampCell, rampSub: s.rampSub, rampT: s.rampT, rampLip: s.rampLip, rampBack: s.rampBack, rampStyle: s.rampStyle, rampStep: s.rampStep, rampSpokes: s.rampSpokes, wave: !!s.wave, waveAmp: s.waveAmp, waveLen: s.waveLen, waveT: s.waveT, pack: !!s.pack, packWall: s.packWall, fold: !!s.fold, foldT: s.foldT, foldOpen: s.foldOpen, foldRing: s.foldRing, foldStudH: s.foldStudH, foldBar: s.foldBar, foldRibH: s.foldRibH, foldRibs: s.foldRibs, openTop: !!s.openTop, gen: s.gen === 'arch' ? 'arch' : 'cut', archLean: s.archLean, archCell: s.archCell, archStrut: s.archStrut, archCurve: s.archCurve, archGrid: s.archGrid, archShells: s.archShells, archRows: s.archRows === 'posts' ? 'posts' : 'stagger', archCore: s.archCore === 'web' ? 'web' : 'ties', archPlates: s.archPlates === 0 ? 0 : 1,
+    extra: s.extra, extraView: s.extraView, ramp: !!s.ramp, rampRise: s.rampRise, rampView: s.rampView, rampSkin: s.rampSkin, rampTop: s.rampTop, rampCell: s.rampCell, rampSub: s.rampSub, rampT: s.rampT, rampLip: s.rampLip, rampBack: s.rampBack, rampStyle: s.rampStyle, rampStep: s.rampStep, rampSpokes: s.rampSpokes, wave: !!s.wave, waveAmp: s.waveAmp, waveLen: s.waveLen, waveT: s.waveT, pack: !!s.pack, packWall: s.packWall, fold: !!s.fold, foldT: s.foldT, foldOpen: s.foldOpen, foldRing: s.foldRing, foldStudH: s.foldStudH, foldBar: s.foldBar, foldRibH: s.foldRibH, foldRibs: s.foldRibs, openTop: !!s.openTop, gen: s.gen === 'arch' ? 'arch' : 'cut', archLean: s.archLean, archCell: s.archCell, archStrut: s.archStrut, archCurve: s.archCurve, archGrid: s.archGrid, archShells: s.archShells, archRows: s.archRows === 'posts' ? 'posts' : 'stagger', archCore: s.archCore === 'web' ? 'web' : 'ties', archPlates: s.archPlates === 0 ? 0 : 1,
     type: s.type === 'wedge' ? 'wedge' : 'brick', studs: s.type !== 'flat',
     scale: s.scale, nx: s.nx, ny: s.ny, heightPlates: s.heightPlates, risePlates: s.risePlates, orientation: s.orientation, noSupports: s.noSupports, bridgeMax: s.bridgeMax,
     clearance: s.clearance, studClear: s.studClear, clutch: s.clutch, studD: s.studD, studH: s.studH, studHollow: s.studHollow, studHoleFrac: s.studHoleFrac,
@@ -4554,6 +4620,9 @@ const LOOKS = {
   slopePlateHex: { gen: 'cut', openTop: true, heightPlates: 1, wallBuild: 'solid', windowStyle: 'none', wallAuto: false, wall: 0.84, sandArch: false, core: 'ribs', ribT: 0.84, ribDir: 'x', tubes: true, tubePattern: 'none', tubeStrut: 0.84, studPattern: false, deckPattern: false, lattice2: false, lattice3: 'none', infill: 0, layerH: 0.28, tubeWallAuto: true, deckAuto: true, ramp: true, rampRise: 1, rampStyle: 'step', rampT: 0.84, rampTop: 'hex' },
   slopePlateHex2: { gen: 'cut', openTop: true, heightPlates: 1, wallBuild: 'solid', windowStyle: 'none', wallAuto: false, wall: 0.84, sandArch: false, core: 'ribs', ribT: 0.84, ribDir: 'x', tubes: true, tubePattern: 'none', tubeStrut: 0.84, studPattern: false, deckPattern: false, lattice2: false, lattice3: 'none', infill: 0, layerH: 0.28, tubeWallAuto: true, deckAuto: true, ramp: true, rampRise: 2, rampStyle: 'step', rampT: 0.84, rampTop: 'hex' },
   slopePlate2: { gen: 'cut', openTop: true, heightPlates: 1, wallBuild: 'solid', windowStyle: 'none', wallAuto: false, wall: 0.84, sandArch: false, core: 'ribs', ribT: 0.84, ribDir: 'x', tubes: true, tubePattern: 'none', tubeStrut: 0.84, studPattern: false, deckPattern: false, lattice2: false, lattice3: 'none', infill: 0, layerH: 0.28, tubeWallAuto: true, deckAuto: true, ramp: true, rampRise: 2, rampStyle: 'step', rampT: 0.84 },
+  mailStrap: { gen: 'cut', openTop: true, heightPlates: 1, wallBuild: 'solid', windowStyle: 'none', wallAuto: false, wall: 0.84, sandArch: false, core: 'ribs', ribT: 0.84, ribDir: 'x', tubes: true, tubePattern: 'none', tubeStrut: 0.84, studPattern: false, deckPattern: false, lattice2: false, lattice3: 'none', infill: 0, layerH: 0.28, tubeWallAuto: true, deckAuto: true, extra: 'mail' },
+  kicker: { gen: 'cut', openTop: true, heightPlates: 1, wallBuild: 'solid', windowStyle: 'none', wallAuto: false, wall: 0.84, sandArch: false, core: 'ribs', ribT: 0.84, ribDir: 'x', tubes: true, tubePattern: 'none', tubeStrut: 0.84, studPattern: false, deckPattern: false, lattice2: false, lattice3: 'none', infill: 0, layerH: 0.28, tubeWallAuto: true, deckAuto: true, extra: 'kick' },
+  kickerOpen: { gen: 'cut', openTop: true, heightPlates: 1, wallBuild: 'solid', windowStyle: 'none', wallAuto: false, wall: 0.84, sandArch: false, core: 'ribs', ribT: 0.84, ribDir: 'x', tubes: true, tubePattern: 'none', tubeStrut: 0.84, studPattern: false, deckPattern: false, lattice2: false, lattice3: 'none', infill: 0, layerH: 0.28, tubeWallAuto: true, deckAuto: true, extra: 'kick', extraView: 'open' },
   flatPack: { gen: 'cut', openTop: true, heightPlates: 1, wallBuild: 'solid', windowStyle: 'none', wallAuto: false, wall: 0.84, sandArch: false, core: 'ribs', ribT: 0.84, ribDir: 'x', tubes: true, tubePattern: 'none', tubeStrut: 0.84, studPattern: false, deckPattern: false, lattice2: false, lattice3: 'none', infill: 0, layerH: 0.28, tubeWallAuto: true, deckAuto: true, pack: true },
   sandHexZig: { ...sandLook('pointhex'), sandCell: 14, wallCell: 14, sandCore: 'zigzag', sandCoreHoles: 'circles', sandHoleAuto: true, sandStrut: 0.84, strut: 0.84, tubeStrut: 0.84, ribT: 0.84, layerH: 0.28 },
   cutHex: { ...sandLook('honeycomb'), wallBuild: 'solid', sandArch: false, deckBuild: 'solid' },
@@ -4581,6 +4650,9 @@ const LOOK_NOTES = {
   slopePlateHex: 'The sloped plate with a hexagon lattice for its top instead of a solid sheet. The ribs run through the lattice. Prints top face down. Not printed.',
   slopePlateHex2: 'The sloped plate with a hexagon lattice top for a step two thirds of a block high (32 mm, slope 39°). Prints top face down with its walls leaning 39°. Not printed.',
   slopePlate2: 'The sloped plate with a solid flat top for a step two thirds of a block high (32 mm, slope 39°). Prints top face down with its walls leaning 39°. Not printed.',
+  mailStrap: 'A sample of chainmail strap that prints in place: linked square rings, flat on the bed. Not printed.',
+  kicker: 'Mock-up of a kicker that prints folded as one piece and opens on a hinge. Shown as it prints. Not printed.',
+  kickerOpen: 'The fold-up kicker mock-up, shown open as it is used. Not printed.',
   flatPack: 'A plate made of parts that all print lying flat and slot together by hand, with no glue. A top panel carries the stud rings. Four walls are hexagon lattices 3 mm thick. A diagonal grid of panels crosses in half slots; each stud of the plate below sits in a square cell of the grid, and upright posts in the grid carry the load. Untested: the fit of the slots and tabs.',
   sandHexZig: 'All four walls: two skins of hexagons that stand on a point (edges 45° off upright, no level edge), on one grid. Upright plates run from skin to skin in a zigzag, so each wall is a row of triangles seen from above. One round opening goes through the plates behind each hexagon. The deck is the same as in the hexagon sandwich look. Set the plates and their openings under Side walls. The Optimize tab finds the opening diameter.',
   cutHex: 'Walls stay one slab; hexagon cells are cut through it.',
@@ -4598,7 +4670,7 @@ const isArch = (s) => s.gen === 'arch' && s.type !== 'wedge' && s.nx > 1 && s.ny
 const CONTROLS = {
   block: [
     { t: 'seg', k: 'type', opts: [['brick', 'Brick'], ['flat', 'Flat top'], ['wedge', 'Wedge']] },
-    { t: 'select', k: 'look', label: 'Look', opts: [['custom', 'custom (as set below)'], ['lego', 'LEGO shell'], ['sandHex', 'Sandwich walls · hexagons'], ['sandTri', 'Sandwich walls · triangles'], ['sandSq', 'Sandwich walls · squares'], ['sandHexZig', 'Sandwich walls · hexagons on zigzag plates'], ['fastPlate', 'Fast plate · thin walls, one plate high'], ['foldFlat', 'Fold-flat plate · prints as a sheet, folds by hand'], ['fastBlock', 'Fast block · full height, wavy wall'], ['fastBlock2', 'Fast block · two thirds height, wavy wall'], ['rampWedge', 'Ramp wedge · 1×4, grid top, no studs'], ['rampWedgeFast', 'Ramp wedge, fast · thin plates, larger cells'], ['rampWedgeWave', 'Ramp wedge, wavy · for two-thirds blocks (32 mm)'], ['rampWedgeWave1', 'Ramp wedge, wavy · for plate steps (16 mm)'], ['slopePlate', 'Sloped plate · two levels, flat top (16 mm step)'], ['slopePlateHex', 'Sloped plate · hexagon lattice top (16 mm step)'], ['slopePlate2', 'Sloped plate · two levels, flat top (32 mm step)'], ['slopePlateHex2', 'Sloped plate · hexagon lattice top (32 mm step)'], ['flatPack', 'Flat-pack plate · hexagon walls, parts slot together'], ['cutHex', 'Slab walls · hexagons cut through'], ['arch', 'Arch lattice · no supports'], ['archWebHex', 'Arch lattice · honeycomb walls on a zigzag web · no supports'], ['archWebPosts', 'Arch lattice · posts and triangles on a zigzag web · no supports']], note: s => LOOK_NOTES[s.look] || '' },
+    { t: 'select', k: 'look', label: 'Look', opts: [['custom', 'custom (as set below)'], ['lego', 'LEGO shell'], ['sandHex', 'Sandwich walls · hexagons'], ['sandTri', 'Sandwich walls · triangles'], ['sandSq', 'Sandwich walls · squares'], ['sandHexZig', 'Sandwich walls · hexagons on zigzag plates'], ['fastPlate', 'Fast plate · thin walls, one plate high'], ['foldFlat', 'Fold-flat plate · prints as a sheet, folds by hand'], ['fastBlock', 'Fast block · full height, wavy wall'], ['fastBlock2', 'Fast block · two thirds height, wavy wall'], ['rampWedge', 'Ramp wedge · 1×4, grid top, no studs'], ['rampWedgeFast', 'Ramp wedge, fast · thin plates, larger cells'], ['rampWedgeWave', 'Ramp wedge, wavy · for two-thirds blocks (32 mm)'], ['rampWedgeWave1', 'Ramp wedge, wavy · for plate steps (16 mm)'], ['slopePlate', 'Sloped plate · two levels, flat top (16 mm step)'], ['slopePlateHex', 'Sloped plate · hexagon lattice top (16 mm step)'], ['slopePlate2', 'Sloped plate · two levels, flat top (32 mm step)'], ['slopePlateHex2', 'Sloped plate · hexagon lattice top (32 mm step)'], ['mailStrap', 'Chainmail strap sample · prints in place'], ['kicker', 'Fold-up kicker mock-up · folded, as printed'], ['kickerOpen', 'Fold-up kicker mock-up · open, as used'], ['flatPack', 'Flat-pack plate · hexagon walls, parts slot together'], ['cutHex', 'Slab walls · hexagons cut through'], ['arch', 'Arch lattice · no supports'], ['archWebHex', 'Arch lattice · honeycomb walls on a zigzag web · no supports'], ['archWebPosts', 'Arch lattice · posts and triangles on a zigzag web · no supports']], note: s => LOOK_NOTES[s.look] || '' },
     { t: 'check', k: 'openTop', label: 'Open top (no deck, lighter)', show: s => !isArch(s) && s.type === 'brick' && s.nx > 1 && s.ny > 1, note: s => s.openTop ? (s.core !== 'ribs' ? 'Needs ribs as the core. This block is built with the deck.' : 'No deck and no band over the walls: the walls run to the top and stand on the lower edges of their skins and plates. The corner posts are hollow square tubes with openings through all four faces. The tubes are two-line shells as tall as the block, with four tall pointed windows each. The ribs are plates from wall to tube with pointed doors and windows. Each stud is a two-line shell on eight supports (wall, tube, or a short plate to a wall or rib), closing between them in pointed arches. No free edge inside leans more than 28°. Ribs run both ways.') : 'Off: a deck under the studs and tubes as tall as the block.' },
     { t: 'group', label: 'Arch lattice', show: s => isArch(s) },
     { t: 'select', k: 'archRows', label: 'Wall openings', opts: [['stagger', 'honeycomb: each row shifted half a cell'], ['posts', 'straight columns: posts, hexagons and triangles']], note: (s) => s.archRows === 'posts' ? 'A post stands on every pier line from the bed to the top. Each column is a window, then hexagons. The head of one opening and the foot of the next make an X between the posts; the space beside the X is an open triangle. Straight-sided arches (arch shape 0) fit the most rows. Tubes and inside plates keep the honeycomb.' + (s.archCore === 'web' ? ' The zigzag web holds each post over the height of the triangles.' : ' With arch ties nothing holds a post over the height of the triangles, and the capacity check shows it; use the zigzag web.') : 'The head of each opening carries the pier between the two openings above it. No upright line is solid from the bed to the top.' },
@@ -4840,7 +4912,7 @@ function setParam(k, v, live) {
     // commit any half-typed number first (a focused field that the look hides would otherwise fire its change afterwards and undo the look)
     const ae = document.activeElement; if (ae && ae.tagName === 'INPUT' && ae.blur) ae.blur();
     S.look = v; pinned = null;
-    if (LOOKS[v]) { S.fold = false; S.pack = false; S.wave = false; S.ramp = false; S.rampTop = S.rampSkin = S.rampCell = S.rampSub = S.rampT = S.rampLip = S.rampBack = S.rampStyle = S.rampSpokes = undefined; Object.assign(S, LOOKS[v]); }
+    if (LOOKS[v]) { S.fold = false; S.pack = false; S.wave = false; S.ramp = false; S.extra = S.extraView = undefined; S.rampTop = S.rampSkin = S.rampCell = S.rampSub = S.rampT = S.rampLip = S.rampBack = S.rampStyle = S.rampSpokes = undefined; Object.assign(S, LOOKS[v]); }
   }
   else {
     S[k] = v;
