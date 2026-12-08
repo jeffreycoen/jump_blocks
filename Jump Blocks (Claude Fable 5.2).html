@@ -5075,6 +5075,13 @@ async function initDownloads() {
   else { $('btnSave').disabled = !last.mass; }
 }
 function blockFileName(s, tag) {
+  // looks that are not plain blocks get a plain name of their own
+  const NAMES = { fastPlate: `${s.nx}x${s.ny}-fast-plate`, fastBlock: `${s.nx}x${s.ny}-fast-block`, fastBlock2: `${s.nx}x${s.ny}-fast-block-two-thirds`, flatPack: 'flat-pack-plate', foldFlat: 'fold-flat-plate',
+    rampWedge: 'ramp-wedge-grid-32mm', rampWedgeFast: 'ramp-wedge-fast-32mm', rampWedgeWave: 'ramp-wedge-wavy-32mm', rampWedgeWave1: 'ramp-wedge-wavy-16mm',
+    slopePlate: 'sloped-plate-solid-16mm', slopePlateHex: 'sloped-plate-hex-16mm', slopePlate2: 'sloped-plate-solid-32mm', slopePlateHex2: 'sloped-plate-hex-32mm',
+    mailStrap: 'chainmail-strap-sample', mailCloth: 'chainmail-cloth-100mm', mailStrips: 'chainmail-strips-8-6-4mm', kicker: 'kicker-folded', kickerOpen: 'kicker-open' };
+  const kind = s.extra === 'mail' ? 'chainmail' : s.extra === 'kick' ? 'kicker' : s.ramp ? (s.rampStyle === 'step' ? 'sloped-plate' : 'ramp-wedge') : s.pack ? 'flat-pack-plate' : s.fold ? 'fold-flat-plate' : s.wave ? `${s.nx}x${s.ny}-fast-block` : null;
+  if (!tag && (NAMES[s.look] || kind)) return NAMES[s.look] || kind;
   const typ = s.type === 'wedge' ? `wedge-${s.risePlates}p` : s.type === 'flat' ? `flat-${s.heightPlates}p` : `brick-${s.heightPlates}p`;
   if (isArch(s)) return `${tag || ''}${s.nx}x${s.ny}-${typ}-s${s.scale.toFixed(1)}-arch${s.archRows === 'posts' ? '-posts' : ''}${s.archCore === 'web' ? '-web' : ''}${s.archPlates === 0 ? '-fins' : ''}-lean${s.archLean}-cell${s.archCell}`;
   return `${tag || ''}${s.nx}x${s.ny}-${typ}-s${s.scale.toFixed(1)}-${s.core}-${s.windowStyle}${s.wallBuild === 'sandwich' && s.sandCore === 'zigzag' ? '-zigzag' + (s.sandCoreHoles === 'circles' ? '-round' : '') : ''}${s.tubePattern !== 'none' ? '-tube-' + s.tubePattern : ''}${s.lattice3 !== 'none' ? '-ch' + s.lattice3 : ''}`;
@@ -5248,7 +5255,7 @@ function copySettings() {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, fail); else fail();
 }
 function wire() {
-  $('btnSave').addEventListener('click', (e) => saveZip([{ name: blockFileName(S), params: coreParams(S) }], `jump-block-${blockFileName(S)}-claude-fable-5.2.zip`, e.currentTarget));
+  $('btnSave').addEventListener('click', (e) => saveZip([{ name: blockFileName(S), params: coreParams(S) }], `${S.extra ? '' : 'jump-block-'}${blockFileName(S)}.zip`, e.currentTarget));
   $('btnCopy').addEventListener('click', copySettings);
   $('btnReset').addEventListener('click', () => { S = { ...DEF }; pinned = null; changed(); });
   const rampBtn = document.createElement('button'); rampBtn.className = 'primary'; rampBtn.id = 'btnRamp'; rampBtn.textContent = 'Compute ramp set';
